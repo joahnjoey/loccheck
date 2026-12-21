@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LocCheck – free translation file checker for games</title>
+<meta name="description" content="Check game translation files (CSV, JSON, PO) for broken placeholders, tags, line breaks, empty strings and length overflow. Runs entirely in your browser.">
+<style>
+  :root { --bg:#f7f6f2; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#e2e0da; --err:#c4352b; --warn:#b07400; --ok:#2e7d4f; --accent:#2f5bd3; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; background:var(--bg); color:var(--ink); }
+  header, main, footer { max-width:1100px; margin:0 auto; padding:0 20px; }
+  header { padding-top:32px; }
+  h1 { font-size:28px; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:var(--mute); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:20px; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:28px; text-align:center; color:var(--mute); cursor:pointer; }
+  .drop.over { border-color:var(--accent); color:var(--accent); }
+  .row { display:flex; flex-wrap:wrap; gap:16px; align-items:end; margin-top:16px; }
+  label { font-size:13px; color:var(--mute); display:block; }
+  select, input[type=number], textarea { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  textarea { width:100%; min-height:120px; font-family:ui-monospace, Consolas, monospace; font-size:13px; }
+  button { font:inherit; padding:8px 14px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); }
+  .summary { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:12px; }
+  .summary b { font-size:22px; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  td.code { font-family:ui-monospace, Consolas, monospace; font-size:13px; white-space:pre-wrap; word-break:break-word; }
+  .sev-error { color:var(--err); font-weight:600; }
+  .sev-warning { color:var(--warn); font-weight:600; }
+  .okmsg { color:var(--ok); font-weight:600; }
+  .note { font-size:13px; color:var(--mute); }
+  footer { padding:12px 20px 40px; font-size:13px; color:var(--mute); }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LocCheck</h1>
+  <p class="sub">A free checker for game translation files. Finds broken placeholders, tags, line breaks, empty strings and text that is too long.<br>
+  <strong>Your file never leaves your browser.</strong> Nothing is uploaded.</p>
+</header>
+<main>
+  <section class="card">
+    <div id="drop" class="drop">Drop a CSV, JSON or PO file here, or click to choose one<input id="file" type="file" accept=".csv,.tsv,.json,.po,.txt" hidden></div>
+    <div class="row">
+      <div><label for="fmt">Format</label>
+        <select id="fmt"><option value="auto">Auto-detect</option><option value="csv">CSV / TSV (key, source, target)</option><option value="json">JSON (two files: source + target)</option><option value="po">PO (gettext)</option></select></div>
+      <div><label for="ratio">Warn when target is longer than source by</label>
+        <input id="ratio" type="number" value="150" min="100" step="10" style="width:90px"> %</div>
+      <div><label for="maxlen">Hard length limit (0 = none)</label>
+        <input id="maxlen" type="number" value="0" min="0" style="width:90px"> chars</div>
+    </div>
+    <div id="jsonBox" style="display:none;margin-top:16px">
+      <p class="note">For JSON, paste the source (original language) file below. The file you dropped is treated as the target (translation).</p>
+      <textarea id="jsonSource" placeholder='{"menu.start": "Start {0}"}'></textarea>
+    </div>
+    <div class="row"><button id="run">Check</button><button id="demo" class="ghost">Try an example</button></div>
+    <p class="note">CSV: the first row is a header. LocCheck looks for columns named key/id, source/en/original and target/translation/ko (or uses columns 1, 2, 3). An optional max_len column sets a length limit per row (overrides the box above). Rows starting with # are skipped.</p>
+  </section>
+
+  <section class="card" id="out" style="display:none">
+    <div class="summary" id="summary"></div>
+    <div class="row" style="margin:0 0 12px"><button id="export" class="ghost">Download report (CSV)</button></div>
+    <table><thead><tr><th>Line</th><th>Key</th><th>Problem</th><th>Source</th><th>Target</th></tr></thead><tbody id="rows"></tbody></table>
+  </section>
+
+  <section class="card">
+    <h2 style="font-size:18px;margin-top:0">What it checks</h2>
+    <ul>
+      <li><b>Placeholders</b>: <code>{0}</code> <code>{name}</code> <code>%s</code> <code>%d</code> <code>%1$s</code> <code>{{var}}</code> <code>$VAR$</code> missing, extra or changed</li>
+      <li><b>Tags</b>: <code>&lt;b&gt;</code> <code>&lt;color=#fff&gt;</code> <code>[b]</code> <code>[color=red]</code> missing or unbalanced</li>
+      <li><b>Line breaks</b>: different number of <code>\n</code> or real line breaks</li>
+      <li><b>Empty or untranslated</b>: blank target, or target identical to source</li>
+      <li><b>Length</b>: target much longer than source, or over your hard limit</li>
+      <li><b>Spaces</b>: leading/trailing spaces that differ from the source</li>
+    </ul>
+  </section>
+</main>
+<footer>
+  Made by Hangul Studio. Need English → Korean game localization? Find us on Fiverr (Hangul Studio). LocCheck is free and open; it is a helper, not a replacement for a human review.
+</footer>
+
+<script>
+"use strict";
+// ---------- parsing ----------
+function parseCSV(text) {
+  const delim = (text.split("\n")[0].split("\t").length > text.split("\n")[0].split(",").length) ? "\t" : ",";
+  const rows = []; let row = [], field = "", q = false, line = 1, rowLine = 1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i+1] === '"') { field += '"'; i++; } else q = false; }
+      else { if (c === "\n") line++; field += c; }
+    } else if (c === '"') q = true;
+    else if (c === delim) { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i+1] === "\n") i++;
+      row.push(field); rows.push({cells: row, line: rowLine}); row = []; field = ""; line++; rowLine = line;
+    } else field += c;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push({cells: row, line: rowLine}); }
+  const filtered = rows.filter(r => r.cells.some(x => x.trim() !== "") && !(r.cells[0] || "").trim().startsWith("#"));
+  if (!filtered.length) return [];
+  const head = filtered[0].cells.map(h => h.trim().toLowerCase());
+  const find = (names, d) => { const i = head.findIndex(h => names.includes(h)); return i >= 0 ? i : d; };
+  const ki = find(["key","id","string id","name"], 0);
+  const si = find(["source","en","english","original","src","en-us","source_en"], 1);
+  const ti = find(["target","translation","ko","korean","ko-kr","tgt","target_ko"], 2);
+  const mi = find(["max_len","maxlen","max length","max_length","limit","char_limit"], -1);
+  return filtered.slice(1).map(r => ({ line: r.line, key: r.cells[ki] || "", source: r.cells[si] || "", target: r.cells[ti] || "",
+    maxLen: mi >= 0 ? (parseInt(r.cells[mi], 10) || 0) : 0 }));
+}
+
+function flattenJSON(obj, prefix, out) {
+  if (typeof obj === "string") { out[prefix] = obj; return out; }
+  if (obj && typeof obj === "object") for (const k of Object.keys(obj)) flattenJSON(obj[k], prefix ? prefix + "." + k : k, out);
+  return out;
+}
+function parseJSONPair(srcText, tgtText) {
+  const s = flattenJSON(JSON.parse(srcText), "", {}), t = flattenJSON(JSON.parse(tgtText), "", {});
+  const keys = Array.from(new Set(Object.keys(s).concat(Object.keys(t))));
+  return keys.map((k, i) => ({ line: i + 1, key: k, source: s[k] ?? "", target: t[k] ?? "", missingKey: !(k in t), extraKey: !(k in s) }));
+}
+
+function unquotePO(s) { return s.replace(/^"|"$/g, "").replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\"); }
+function parsePO(text) {
+  const lines = text.split(/\r?\n/); const out = []; let cur = null, field = null, ctx = "";
+  const push = () => { if (cur && cur.source !== "") out.push(cur); };
+  lines.forEach((ln, i) => {
+    const t = ln.trim();
+    if (t.startsWith("msgctxt ")) { push(); cur = null; ctx = unquotePO(t.slice(8)); field = "ctx"; }
+    else if (t.startsWith("msgid ")) { if (cur) push(); cur = { line: i + 1, key: ctx, source: unquotePO(t.slice(6)), target: "" }; ctx = ""; field = "source"; }
+    else if (t.startsWith("msgstr ") || t.startsWith("msgstr[0] ")) { if (cur) { cur.target = unquotePO(t.replace(/^msgstr(\[0\])?\s+/, "")); field = "target"; } }
+    else if (t.startsWith('"') && cur && field && field !== "ctx") cur[field] += unquotePO(t);
+    else if (t.startsWith('"') && field === "ctx") ctx += unquotePO(t);
+  });
+  push();
+  return out;
+}
+
+// ---------- checks ----------
+const PH_RE = /\{\{\s*[\w.]+\s*\}\}|\{[\w.:#,\- ]*\}|%(\d+\$)?[-+ 0#]*\d*(\.\d+)?[sdifuxXeEgGcp@]|\$[A-Z_][A-Z0-9_]*\$/g;
+const TAG_RE = /<\/?[a-zA-Z][\w-]*(?:[ =][^<>]*)?\/?>|\[\/?[a-zA-Z][\w-]*(?:=[^\[\]]*)?\]/g;
+
+function bag(arr) { const m = new Map(); arr.forEach(x => m.set(x, (m.get(x) || 0) + 1)); return m; }
+function diffBags(a, b) { const miss = [], extra = []; const A = bag(a), B = bag(b);
+  for (const [k, v] of A) for (let i = 0; i < v - (B.get(k) || 0); i++) miss.push(k);
+  for (const [k, v] of B) for (let i = 0; i < v - (A.get(k) || 0); i++) extra.push(k);
+  return { miss, extra }; }
+function tagName(t) { const m = t.match(/^[<\[]\/?([a-zA-Z][\w-]*)/); return m ? m[1].toLowerCase() : t; }
+function unbalanced(tags) {
+  const st = [];
+  for (const t of tags) {
+    if (/\/[>\]]$/.test(t) || /^<(br|img|sprite|hr)\b/i.test(t)) continue;
+    const close = /^[<\[]\//.test(t), n = tagName(t);
+    if (!close) st.push(n); else { if (st[st.length - 1] === n) st.pop(); else return true; }
+  }
+  return st.length > 0;
+}
+function countNL(s) { return (s.match(/\\n|\n/g) || []).length; }
+function visibleLen(s) { return Array.from(s.replace(TAG_RE, "")).length; }
+
+function check(entry, opts) {
+  const p = []; const { source: s, target: t } = entry;
+  if (entry.missingKey) { p.push(["error", "Key missing in translation"]); return p; }
+  if (entry.extraKey) { p.push(["warning", "Key not in source (extra)"]); }
+  if (t.trim() === "") { if (s.trim() !== "") p.push(["error", "Empty translation"]); return p; }
+  if (t === s && /[a-zA-Z]{3,}/.test(s.replace(PH_RE, "").replace(TAG_RE, ""))) p.push(["warning", "Same as source (untranslated?)"]);
+  const ph = diffBags(s.match(PH_RE) || [], t.match(PH_RE) || []);
+  if (ph.miss.length) p.push(["error", "Missing placeholder: " + ph.miss.join(" ")]);
+  if (ph.extra.length) p.push(["error", "Extra/changed placeholder: " + ph.extra.join(" ")]);
+  const st = s.match(TAG_RE) || [], tt = t.match(TAG_RE) || [];
+  const tg = diffBags(st.map(x => x.toLowerCase()), tt.map(x => x.toLowerCase()));
+  if (tg.miss.length) p.push(["error", "Missing tag: " + tg.miss.join(" ")]);
+  if (tg.extra.length) p.push(["warning", "Extra/changed tag: " + tg.extra.join(" ")]);
+  if (unbalanced(tt) && !unbalanced(st)) p.push(["error", "Tags not balanced in translation"]);
+  const ns = countNL(s), nt = countNL(t);
+  if (ns !== nt) p.push(["warning", `Line breaks differ (source ${ns}, target ${nt})`]);
+  const ls = visibleLen(s), lt = visibleLen(t);
+  const lim = entry.maxLen > 0 ? entry.maxLen : opts.maxlen;
+  if (lim > 0 && lt > lim) p.push(["error", `Over length limit (${lt} > ${lim}${entry.maxLen > 0 ? ", row max_len" : ""})`]);
+  else if (ls >= 4 && lt > ls * opts.ratio / 100) p.push(["warning", `Long: ${lt} chars vs source ${ls}`]);
+  if (/^\s/.test(s) !== /^\s/.test(t) || /\s$/.test(s) !== /\s$/.test(t)) p.push(["warning", "Leading/trailing spaces differ"]);
+  if (/[가-힣]/.test(t)) {
+    const kp = [];
+    for (const m of t.matchAll(PH_RE)) {
+      const after = t.slice(m.index + m[0].length);
+      const pm = after.match(/^(으로|을|를|이|가|은|는|과|와|로)(?![가-힣(])/);
+      if (pm) kp.push(m[0] + pm[1]);
+    }
+    if (kp.length) p.push(["warning", "Korean particle after placeholder may not match the word (use 을(를), 이(가), 은(는) or rephrase): " + kp.join(" ")]);
+  }
+  return p;
+}
+
+function runChecks(entries, opts) {
+  const res = [];
+  entries.forEach(e => check(e, opts).forEach(([sev, msg]) => res.push({ ...e, sev, msg })));
+  return res;
+}
+
+// ---------- UI ----------
+let fileText = "", fileName = "", lastResults = [];
+const $ = id => document.getElementById(id);
+function detect(name, text) {
+  if (/\.po$/i.test(name) || /^msgid /m.test(text)) return "po";
+  if (/\.json$/i.test(name) || /^\s*[\[{]/.test(text)) return "json";
+  return "csv";
+}
+function loadFile(f) { const r = new FileReader(); r.onload = () => { fileText = String(r.result).replace(/^﻿/, ""); fileName = f.name; $("drop").textContent = "Loaded: " + f.name; updateJsonBox(); }; r.readAsText(f, "utf-8"); }
+function updateJsonBox() { const f = $("fmt").value === "auto" ? detect(fileName, fileText) : $("fmt").value; $("jsonBox").style.display = f === "json" ? "block" : "none"; }
+function esc(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function render(entries, results) {
+  lastResults = results;
+  const errs = results.filter(r => r.sev === "error").length, warns = results.length - errs;
+  $("summary").innerHTML = `<div><b>${entries.length}</b>strings</div><div><b class="sev-error">${errs}</b>errors</div><div><b class="sev-warning">${warns}</b>warnings</div>` +
+    (results.length ? "" : `<div class="okmsg" style="align-self:center">No problems found.</div>`);
+  $("rows").innerHTML = results.map(r => `<tr><td>${r.line}</td><td class="code">${esc(r.key)}</td><td class="sev-${r.sev}">${esc(r.msg)}</td><td class="code">${esc(r.source)}</td><td class="code">${esc(r.target)}</td></tr>`).join("");
+  $("out").style.display = "block";
+}
+
+function run() {
+  if (!fileText) { alert("Choose a file first (or try the example)."); return; }
+  const fmt = $("fmt").value === "auto" ? detect(fileName, fileText) : $("fmt").value;
+  const opts = { ratio: +$("ratio").value || 150, maxlen: +$("maxlen").value || 0 };
+  let entries;
+  try {
+    if (fmt === "po") entries = parsePO(fileText);
+    else if (fmt === "json") { const src = $("jsonSource").value.trim(); if (!src) { alert("Paste the source JSON in the box first."); return; } entries = parseJSONPair(src, fileText); }
+    else entries = parseCSV(fileText);
+  } catch (e) { alert("Could not read the file: " + e.message); return; }
+  render(entries, runChecks(entries, opts));
+}
+
+const DEMO = `key,source,target
+menu.start,Start Game,게임 시작
+hud.gold,You have {0} gold,골드가 있습니다
+hud.hp,"HP: %d / %d",HP: %d
+dialog.hello,<b>Hello</b> {name}!,<b>안녕하세요 {name}!
+tip.newline,Press A\\nto jump,A를 눌러 점프
+item.sword,Sword,Sword
+quest.title,[color=red]Danger[/color],[color=red]위험[/color]
+ui.ok,OK,
+long.label,Save,저장하고 메인 메뉴로 돌아가기
+loot.get,You got {item}!,{item}를 얻었습니다!`;
+
+$("drop").onclick = () => $("file").click();
+$("file").onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
+["dragover", "dragenter"].forEach(ev => $("drop").addEventListener(ev, e => { e.preventDefault(); $("drop").classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => $("drop").addEventListener(ev, e => { e.preventDefault(); $("drop").classList.remove("over"); }));
+$("drop").addEventListener("drop", e => e.dataTransfer.files[0] && loadFile(e.dataTransfer.files[0]));
+$("fmt").onchange = updateJsonBox;
+$("run").onclick = run;
+$("demo").onclick = () => { fileText = DEMO; fileName = "example.csv"; $("fmt").value = "auto"; $("drop").textContent = "Loaded: example.csv (built-in example)"; updateJsonBox(); run(); };
+$("export").onclick = () => {
+  const q = s => '"' + String(s).replace(/"/g, '""') + '"';
+  const csv = "﻿line,key,severity,problem,source,target\n" + lastResults.map(r => [r.line, r.key, r.sev, r.msg, r.source, r.target].map(q).join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "loccheck-report.csv"; a.click();
+};
+if (typeof module !== "undefined") module.exports = { parseCSV, parsePO, parseJSONPair, runChecks };
+</script>
+</body>
+</html>
