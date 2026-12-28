@@ -19,7 +19,7 @@
   .row { display:flex; flex-wrap:wrap; gap:16px; align-items:end; margin-top:16px; }
   label { font-size:13px; color:var(--mute); display:block; }
   select, input[type=number], textarea { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
-  textarea { width:100%; min-height:120px; font-family:ui-monospace, Consolas, monospace; font-size:13px; }
+  textarea { width:100%; min-height:120px; font-family:ui-monospace, Consolas, "Malgun Gothic", monospace; font-size:13px; }
   button { font:inherit; padding:8px 14px; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
   button.ghost { background:#fff; color:var(--accent); }
   .summary { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:12px; }
@@ -27,19 +27,23 @@
   table { width:100%; border-collapse:collapse; font-size:14px; }
   th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mute); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
-  td.code { font-family:ui-monospace, Consolas, monospace; font-size:13px; white-space:pre-wrap; word-break:break-word; }
+  td.code { font-family:ui-monospace, Consolas, "Malgun Gothic", monospace; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; min-width:150px; }
+  td.key { overflow-wrap:break-word; min-width:0; }
+  td.msg { min-width:180px; }
+  .scroll { overflow-x:auto; }
   .sev-error { color:var(--err); font-weight:600; }
   .sev-warning { color:var(--warn); font-weight:600; }
   .okmsg { color:var(--ok); font-weight:600; }
   .note { font-size:13px; color:var(--mute); }
   footer { padding:12px 20px 40px; font-size:13px; color:var(--mute); }
+  code { font-family:ui-monospace, Consolas, "Malgun Gothic", monospace; }
   a { color:var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <h1>LocCheck</h1>
-  <p class="sub">A free checker for game translation files. Finds broken placeholders, tags, line breaks, empty strings and text that is too long.<br>
+  <p class="sub">A free checker for game translation files. Finds broken placeholders, tags, line breaks, empty strings, inconsistent terms and text that is too long.<br>
   <strong>Your file never leaves your browser.</strong> Nothing is uploaded.</p>
 </header>
 <main>
@@ -57,6 +61,10 @@
       <p class="note">For JSON, paste the source (original language) file below. The file you dropped is treated as the target (translation).</p>
       <textarea id="jsonSource" placeholder='{"menu.start": "Start {0}"}'></textarea>
     </div>
+    <details style="margin-top:16px"><summary>Glossary (optional)</summary>
+      <p class="note">One term per line: <code>source term, translation</code>. If a term has more than one allowed translation, separate them with <code>|</code>. LocCheck warns when the source uses a term and the translation does not.</p>
+      <textarea id="glossary" placeholder="Sword, 검&#10;Health, 체력|HP"></textarea>
+    </details>
     <div class="row"><button id="run">Check</button><button id="demo" class="ghost">Try an example</button></div>
     <p class="note">CSV: the first row is a header. LocCheck looks for columns named key/id, source/en/original and target/translation/ko (or uses columns 1, 2, 3). An optional max_len column sets a length limit per row (overrides the box above). Rows starting with # are skipped.</p>
   </section>
@@ -64,7 +72,7 @@
   <section class="card" id="out" style="display:none">
     <div class="summary" id="summary"></div>
     <div class="row" style="margin:0 0 12px"><button id="export" class="ghost">Download report (CSV)</button></div>
-    <table><thead><tr><th>Line</th><th>Key</th><th>Problem</th><th>Source</th><th>Target</th></tr></thead><tbody id="rows"></tbody></table>
+    <div class="scroll"><table><thead><tr><th>Line</th><th>Key</th><th>Problem</th><th>Source</th><th>Target</th></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
 
   <section class="card">
@@ -76,6 +84,10 @@
       <li><b>Empty or untranslated</b>: blank target, or target identical to source</li>
       <li><b>Length</b>: target much longer than source, or over your hard limit</li>
       <li><b>Spaces</b>: leading/trailing spaces that differ from the source</li>
+      <li><b>Consistency</b>: the same source text translated in different ways</li>
+      <li><b>Numbers</b>: a number in the source that is missing in the translation</li>
+      <li><b>Glossary</b>: a glossary term that was not translated as agreed</li>
+      <li><b>Korean particles</b>: <code>{item}를</code> style particles that can break after some words</li>
     </ul>
   </section>
 </main>
@@ -196,9 +208,48 @@ function check(entry, opts) {
   return p;
 }
 
+// Numbers written as digits, ignoring placeholders and tags. "1,000" and "1000" are the same.
+function numbers(s) { return (s.replace(TAG_RE, " ").replace(PH_RE, " ").match(/\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g) || []).map(n => n.replace(/,/g, "")); }
+function checkNumbers(s, t) {
+  const miss = diffBags(numbers(s), numbers(t)).miss;
+  // Large numbers are often rewritten with Korean units (10,000 -> 1만), so do not flag those.
+  return miss.filter(n => !(Number(n) >= 1000 && /[천만억]/.test(t)));
+}
+
+function parseGlossary(text) {
+  return text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#")).map(l => {
+    const i = l.search(/[,\t]/); if (i < 1) return null;
+    const term = l.slice(0, i).trim(), ok = l.slice(i + 1).split("|").map(x => x.trim()).filter(Boolean);
+    return term && ok.length ? { term, ok, re: new RegExp("(^|[^\\p{L}\\p{N}])" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:s|es)?(?![\\p{L}\\p{N}])", "iu") } : null;
+  }).filter(Boolean);
+}
+function checkGlossary(s, t, glossary) {
+  const src = s.replace(TAG_RE, "").replace(PH_RE, " "), tgt = t.replace(TAG_RE, "").toLowerCase();
+  return glossary.filter(g => g.re.test(src) && !g.ok.some(o => tgt.includes(o.toLowerCase())));
+}
+
+// Same source text, different translations. Needs the whole file, so it runs separately from check().
+function findInconsistent(entries) {
+  const groups = new Map();
+  entries.forEach(e => {
+    const k = e.source.trim(); if (!k || !e.target.trim()) return;
+    if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(e.target.trim());
+  });
+  return groups;
+}
+
 function runChecks(entries, opts) {
-  const res = [];
-  entries.forEach(e => check(e, opts).forEach(([sev, msg]) => res.push({ ...e, sev, msg })));
+  const res = [], groups = findInconsistent(entries), glossary = opts.glossary || [];
+  entries.forEach(e => {
+    const add = (sev, msg) => res.push({ ...e, sev, msg });
+    check(e, opts).forEach(([sev, msg]) => add(sev, msg));
+    if (!e.source.trim() || !e.target.trim()) return;
+    const variants = groups.get(e.source.trim());
+    if (variants.size > 1) add("warning", `Same source translated ${variants.size} ways: ` + Array.from(variants).join(" / "));
+    const nums = checkNumbers(e.source, e.target);
+    if (nums.length) add("warning", "Number missing in translation: " + nums.join(", "));
+    checkGlossary(e.source, e.target, glossary).forEach(g => add("warning", `Glossary: "${g.term}" should be ${g.ok.join(" or ")}`));
+  });
   return res;
 }
 
@@ -219,14 +270,14 @@ function render(entries, results) {
   const errs = results.filter(r => r.sev === "error").length, warns = results.length - errs;
   $("summary").innerHTML = `<div><b>${entries.length}</b>strings</div><div><b class="sev-error">${errs}</b>errors</div><div><b class="sev-warning">${warns}</b>warnings</div>` +
     (results.length ? "" : `<div class="okmsg" style="align-self:center">No problems found.</div>`);
-  $("rows").innerHTML = results.map(r => `<tr><td>${r.line}</td><td class="code">${esc(r.key)}</td><td class="sev-${r.sev}">${esc(r.msg)}</td><td class="code">${esc(r.source)}</td><td class="code">${esc(r.target)}</td></tr>`).join("");
+  $("rows").innerHTML = results.map(r => `<tr><td>${r.line}</td><td class="code key">${esc(r.key)}</td><td class="msg sev-${r.sev}">${esc(r.msg)}</td><td class="code">${esc(r.source)}</td><td class="code">${esc(r.target)}</td></tr>`).join("");
   $("out").style.display = "block";
 }
 
 function run() {
   if (!fileText) { alert("Choose a file first (or try the example)."); return; }
   const fmt = $("fmt").value === "auto" ? detect(fileName, fileText) : $("fmt").value;
-  const opts = { ratio: +$("ratio").value || 150, maxlen: +$("maxlen").value || 0 };
+  const opts = { ratio: +$("ratio").value || 150, maxlen: +$("maxlen").value || 0, glossary: parseGlossary($("glossary").value) };
   let entries;
   try {
     if (fmt === "po") entries = parsePO(fileText);
@@ -246,7 +297,10 @@ item.sword,Sword,Sword
 quest.title,[color=red]Danger[/color],[color=red]위험[/color]
 ui.ok,OK,
 long.label,Save,저장하고 메인 메뉴로 돌아가기
-loot.get,You got {item}!,{item}를 얻었습니다!`;
+loot.get,You got {item}!,{item}를 얻었습니다!
+shop.buy,Buy,구매
+shop.buy2,Buy,사기
+buff.time,Lasts 30 seconds,잠시 동안 지속됩니다`;
 
 $("drop").onclick = () => $("file").click();
 $("file").onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
@@ -261,7 +315,7 @@ $("export").onclick = () => {
   const csv = "﻿line,key,severity,problem,source,target\n" + lastResults.map(r => [r.line, r.key, r.sev, r.msg, r.source, r.target].map(q).join(",")).join("\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "loccheck-report.csv"; a.click();
 };
-if (typeof module !== "undefined") module.exports = { parseCSV, parsePO, parseJSONPair, runChecks };
+if (typeof module !== "undefined") module.exports = { parseCSV, parsePO, parseJSONPair, parseGlossary, runChecks };
 </script>
 </body>
 </html>
